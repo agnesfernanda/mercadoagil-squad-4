@@ -1,28 +1,27 @@
 import {
   COMISSOES_POR_CATEGORIA,
-  FRETE_GRATIS_A_PARTIR_DE,
-  FRETE_POR_REGIAO,
-  FRETE_POR_UNIDADE,
-  LIMITE_CUPONS_POR_PEDIDO,
-  TETO_DESCONTO_PERCENTUAL,
   TRIBUTOS_POR_CATEGORIA,
 } from '../config/regras.js';
+
 import {
   arredondarDinheiro,
   formatarReais,
   paraCentavos,
 } from '../utils/dinheiro.js';
+
 import { sucesso, falha } from '../utils/extra.js';
 import { Cliente } from './Cliente.js';
 import { CupomDesconto } from './CupomDesconto.js';
 import { Produto } from './Produto.js';
 import { Vendedor } from './Vendedor.js';
 
-const valorDoItem = ({ precoUnitario, quantidade }) =>
-  precoUnitario * quantidade;
-
-const subtotalDe = (itens) =>
-  arredondarDinheiro(itens.reduce((soma, item) => soma + valorDoItem(item), 0));
+import {
+  valorDoItem,
+  subtotalDe,
+  validarCupons,
+  calcularDescontos,
+  calcularFrete,
+} from '../services/pedidoService.js';
 
 export class Pedido {
   #id;
@@ -191,10 +190,10 @@ export class Pedido {
 
     const novosItens = this.contemProduto(produto.id)
       ? this.#itens.map((item) =>
-          item.produto.id === produto.id
-            ? { ...item, quantidade: item.quantidade + quantidade }
-            : item,
-        )
+        item.produto.id === produto.id
+          ? { ...item, quantidade: item.quantidade + quantidade }
+          : item,
+      )
       : [...this.#itens, { produto, quantidade, precoUnitario: produto.preco }];
 
     return this.#trocarItens(novosItens);
@@ -242,11 +241,11 @@ export class Pedido {
       repasses:
         this.#status === 'confirmado'
           ? calculo.repasses.map(({ vendedor, bruto, comissao, repasse }) => ({
-              vendedor,
-              bruto,
-              comissao,
-              repasse,
-            }))
+            vendedor,
+            bruto,
+            comissao,
+            repasse,
+          }))
           : [],
     });
   }
@@ -347,47 +346,7 @@ export class Pedido {
 
   // Regras de cupom: limite, repetição, cumulatividade, validade e valor mínimo
   #validarCupons(lista, itens = this.#itens) {
-    const subtotal = subtotalDe(itens);
-
-    const codigos = lista.map((cupom) => cupom.codigo);
-    const repetidos = [
-      ...new Set(
-        codigos.filter((codigo, indice) => codigos.indexOf(codigo) !== indice),
-      ),
-    ];
-    const naoCumulativo = lista.find((cupom) => !cupom.cumulativo);
-
-    const erroLimite =
-      lista.length > LIMITE_CUPONS_POR_PEDIDO
-        ? [`O pedido aceita no máximo ${LIMITE_CUPONS_POR_PEDIDO} cupons.`]
-        : [];
-
-    const erroRepetido = repetidos.map(
-      (codigo) => `O cupom ${codigo} já está no pedido.`,
-    );
-
-    const erroCumulativo =
-      lista.length > 1 && naoCumulativo
-        ? [
-            `O cupom ${naoCumulativo.codigo} não é cumulativo e só pode ser usado sozinho.`,
-          ]
-        : [];
-
-    const errosPorCupom = lista.flatMap((cupom) => [
-      ...(cupom.estaValido() ? [] : [`O cupom ${cupom.codigo} está vencido.`]),
-      ...(cupom.atingeMinimo(subtotal)
-        ? []
-        : [
-            `O cupom ${cupom.codigo} exige subtotal mínimo de ${formatarReais(cupom.valorMinimo)}.`,
-          ]),
-    ]);
-
-    return [
-      ...erroLimite,
-      ...erroRepetido,
-      ...erroCumulativo,
-      ...errosPorCupom,
-    ];
+    return validarCupons(lista, itens);
   }
 
   #calcular() {
@@ -398,45 +357,16 @@ export class Pedido {
     );
 
     // 1) Percentuais, em sequência sobre o restante
-    const aposPercentuais = this.#cupons
-      .filter((cupom) => cupom.tipo === 'percentual')
-      .reduce(
-        (restante, cupom) =>
-          arredondarDinheiro(restante * (1 - cupom.valor / 100)),
-        subtotal,
-      );
-
-    // 2) Fixos, descontando o valor em reais sem passar de zero
-    const aposFixos = this.#cupons
-      .filter((cupom) => cupom.tipo === 'fixo')
-      .reduce(
-        (restante, cupom) =>
-          Math.max(0, arredondarDinheiro(restante - cupom.valor)),
-        aposPercentuais,
-      );
-
-    // 3) Teto: os descontos sobre os itens nunca passam de 30% do subtotal
-    const subtotalCentavos = paraCentavos(subtotal);
-    const percentualTeto = Math.round(TETO_DESCONTO_PERCENTUAL * 100);
-    const tetoCentavos = Math.floor((subtotalCentavos * percentualTeto) / 100);
-    const descontoCentavos = Math.min(
-      subtotalCentavos - paraCentavos(aposFixos),
-      tetoCentavos,
-    );
-    const descontos = descontoCentavos / 100;
-    const valorComDescontos = (subtotalCentavos - descontoCentavos) / 100;
+    const { descontos, valorComDescontos } =
+      calcularDescontos(subtotal, this.#cupons);
 
     // 4) Frete: um só por pedido, grátis com cupom de frete ou a partir de R$ 300,00
-    const temCupomFrete = this.#cupons.some((cupom) => cupom.tipo === 'frete');
-    const freteGratis =
-      temCupomFrete || valorComDescontos >= FRETE_GRATIS_A_PARTIR_DE;
-    //  console.log(this.#cliente.,this.#cliente.regiaoEntrega)
-    const frete = freteGratis
-      ? 0
-      : arredondarDinheiro(
-          FRETE_POR_REGIAO[this.#cliente.regiaoEntrega] +
-            unidades * FRETE_POR_UNIDADE,
-        );
+    const frete = calcularFrete(
+      valorComDescontos,
+      this.#cupons,
+      this.#cliente.regiaoEntrega,
+      unidades,
+    );
 
     const total = arredondarDinheiro(Math.max(0, valorComDescontos + frete));
 
