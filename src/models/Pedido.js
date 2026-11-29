@@ -356,7 +356,7 @@ export class Pedido {
       0,
     );
 
-    // 1) Percentuais, em sequência sobre o restante
+    // Calcula o frete do pedido
     const { descontos, valorComDescontos } =
       calcularDescontos(subtotal, this.#cupons);
 
@@ -435,6 +435,7 @@ export class Pedido {
 
     return { subtotal, descontos, frete, tributos, total, comissao, repasses };
   }
+  
   removerCupom(codigo) {
     const erroEdicao = this.#erroDeEdicao();
     if (erroEdicao) return falha([erroEdicao]);
