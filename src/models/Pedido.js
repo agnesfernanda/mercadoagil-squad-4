@@ -190,10 +190,10 @@ export class Pedido {
 
     const novosItens = this.contemProduto(produto.id)
       ? this.#itens.map((item) =>
-        item.produto.id === produto.id
-          ? { ...item, quantidade: item.quantidade + quantidade }
-          : item,
-      )
+          item.produto.id === produto.id
+            ? { ...item, quantidade: item.quantidade + quantidade }
+            : item,
+        )
       : [...this.#itens, { produto, quantidade, precoUnitario: produto.preco }];
 
     return this.#trocarItens(novosItens);
@@ -241,11 +241,11 @@ export class Pedido {
       repasses:
         this.#status === 'confirmado'
           ? calculo.repasses.map(({ vendedor, bruto, comissao, repasse }) => ({
-            vendedor,
-            bruto,
-            comissao,
-            repasse,
-          }))
+              vendedor,
+              bruto,
+              comissao,
+              repasse,
+            }))
           : [],
     });
   }
@@ -357,8 +357,10 @@ export class Pedido {
     );
 
     // Calcula o frete do pedido
-    const { descontos, valorComDescontos } =
-      calcularDescontos(subtotal, this.#cupons);
+    const { descontos, valorComDescontos } = calcularDescontos(
+      subtotal,
+      this.#cupons,
+    );
 
     // 4) Frete: um só por pedido, grátis com cupom de frete ou a partir de R$ 300,00
     const frete = calcularFrete(
@@ -435,7 +437,7 @@ export class Pedido {
 
     return { subtotal, descontos, frete, tributos, total, comissao, repasses };
   }
-  
+
   removerCupom(codigo) {
     const erroEdicao = this.#erroDeEdicao();
     if (erroEdicao) return falha([erroEdicao]);
