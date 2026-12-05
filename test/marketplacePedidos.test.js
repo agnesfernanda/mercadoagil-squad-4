@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Marketplace } from '../src/services/MarketPlace.js';
+import { PedidosService } from '../src/services/marketplace/PedidosService.js';
 
 const cliente = {
   nome: 'Maria Santos',
@@ -14,6 +15,36 @@ const vendedor = {
   cnpj: '11.222.333/0001-81',
   email: 'contato@techbahia.com',
 };
+
+test('o fluxo de cadastro até confirmação aceita preço numérico de 10,075', () => {
+  const marketplace = new Marketplace({
+    clientes: [cliente],
+    vendedores: [vendedor],
+  });
+  const produto = marketplace.cadastrarProduto({
+    nome: 'Caneca',
+    preco: 10.075,
+    categoria: 'casa',
+    quantidade: 7,
+    vendedorCnpj: vendedor.cnpj,
+  });
+  assert.equal(produto.ok, true);
+  assert.equal(marketplace.criarPedido(cliente.cpf).ok, true);
+  assert.equal(marketplace.adicionarItem(1, produto.dados.id, 7).ok, true);
+  assert.equal(marketplace.confirmarPedido(1).ok, true);
+  assert.equal(marketplace.resumoPedido(1).dados.subtotal, 70.53);
+});
+
+test('a listagem propaga a falha de cálculo de um pedido inválido', () => {
+  const service = new PedidosService({
+    buscarCliente: () => ({ ...cliente, regiaoEntrega: 'BA' }),
+  });
+  assert.equal(service.criarPedido(cliente.cpf).ok, true);
+  assert.deepEqual(service.listarPedidos(), {
+    ok: false,
+    erros: ['Região de entrega inválida.'],
+  });
+});
 
 // delimita o marketplace com mouse e livro com 5 unidades cada
 const criarMarketplaceCenario = () => {

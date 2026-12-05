@@ -62,6 +62,148 @@ const criarEstoque = (...produtos) => {
 
 const novoPedido = () => new Pedido(1, cliente);
 
+test('arredonda tributos de alimentos em torno de meio centavo', () => {
+  for (const [preco, esperado] of [
+    [80.29, 4.01],
+    [80.3, 4.02],
+    [80.31, 4.02],
+    [80.299, 4.01],
+    ['80.30', 4.02],
+  ]) {
+    const pedido = novoPedido();
+    assert.equal(
+      pedido.adicionarItem({ ...caneca, categoria: 'alimentos', preco }, 1).ok,
+      true,
+    );
+    assert.equal(pedido.resumo().dados.tributos, esperado, String(preco));
+  }
+});
+
+test('soma as frações do tributo antes de arredondar o pedido', () => {
+  const pedido = novoPedido();
+  assert.equal(pedido.adicionarItem({ ...caneca, preco: 0.02 }, 1).ok, true);
+  assert.equal(
+    pedido.adicionarItem({ ...caneca, id: 9, preco: 0.02 }, 2).ok,
+    true,
+  );
+  assert.equal(pedido.resumo().dados.tributos, 0.01);
+});
+
+test('erro de cálculo na confirmação não dá baixa no estoque', () => {
+  const estoque = criarEstoque(mouse);
+  const pedido = new Pedido(1, { ...cliente, regiaoEntrega: 'BA' });
+  assert.equal(pedido.adicionarItem(mouse, 1).ok, true);
+  const erro = { ok: false, erros: ['Região de entrega inválida.'] };
+  assert.deepEqual(pedido.resumo(), erro);
+  assert.deepEqual(pedido.confirmar(estoque), erro);
+  assert.equal(pedido.status, 'aberto');
+  assert.equal(estoque.disponivel(mouse.id), 10);
+});
+
+test('pedido mantém o contrato de falha ao rejeitar item acima do limite monetário', () => {
+  const pedido = novoPedido();
+  assert.equal(pedido.adicionarItem(mouse, 1).ok, true);
+  assert.deepEqual(pedido.adicionarItem(mouse, Number.MAX_SAFE_INTEGER), {
+    ok: false,
+    erros: ['Quantidade do item inválida.'],
+  });
+  assert.deepEqual(pedido.adicionarItem(mouse, 1_000_000_000_000), {
+    ok: false,
+    erros: ['Valor monetário acima do limite de cálculo.'],
+  });
+  assert.equal(pedido.itens[0].quantidade, 1);
+});
+
+test('preço legado de 10,075 mantém saldo, bruto do item e repasse coerentes', () => {
+  const pedido = novoPedido();
+  const produto = { ...caneca, preco: 10.075 };
+  assert.equal(pedido.adicionarItem(produto, 7).ok, true);
+  assert.equal(pedido.confirmar(criarEstoque(produto)).ok, true);
+  const resumo = pedido.resumo().dados;
+  assert.equal(resumo.subtotal, 70.53);
+  assert.equal(resumo.itens[0].valor, 70.53);
+  assert.equal(pedido.dadosFinanceiros().itens[0].valorBruto, 70.53);
+  assert.deepEqual(resumo.repasses, [
+    { vendedor: 'TechBahia', bruto: 70.53, comissao: 7.05, repasse: 63.48 },
+  ]);
+});
+
+test('comissão de preço legado arredonda 11,5 centavos para 12', () => {
+  const pedido = novoPedido();
+  const produto = { ...caneca, preco: 0.575 };
+  assert.equal(pedido.adicionarItem(produto, 2).ok, true);
+  assert.equal(pedido.confirmar(criarEstoque(produto)).ok, true);
+  assert.deepEqual(pedido.resumo().dados.repasses, [
+    { vendedor: 'TechBahia', bruto: 1.15, comissao: 0.12, repasse: 1.03 },
+  ]);
+});
+
+test('restaura os valores gravados antes da correção do arredondamento', () => {
+  const pedido = novoPedido();
+  const produto = { ...caneca, preco: 10.075 };
+  assert.equal(pedido.adicionarItem(produto, 1).ok, true);
+  assert.equal(pedido.confirmar(criarEstoque(produto)).ok, true);
+  const estado = pedido.exportarEstado();
+  estado.calculoFinal = { ...estado.calculoFinal, subtotal: 10.07 };
+  estado.itensFinanceiros = [
+    { ...estado.itensFinanceiros[0], valorBruto: 10.07 },
+  ];
+
+  const restaurado = Pedido.restaurarEstado(estado, {});
+  assert.equal(restaurado.resumo().dados.subtotal, 10.07);
+  assert.equal(restaurado.resumo().dados.itens[0].valor, 10.07);
+  assert.equal(restaurado.dadosFinanceiros().itens[0].valorBruto, 10.07);
+});
+
+test('aplica todas as alíquotas atuais com arredondamento no centavo esperado', () => {
+  for (const [categoria, preco, tributos] of [
+    ['eletronicos', 0.04, 0],
+    ['eletronicos', 0.05, 0.01],
+    ['livros', 999999.99, 0],
+    ['alimentos', 0.1, 0.01],
+    ['vestuario', 0.06, 0],
+    ['vestuario', 0.07, 0.01],
+    ['casa', 0.05, 0.01],
+  ]) {
+    const pedido = novoPedido();
+    assert.equal(
+      pedido.adicionarItem({ ...caneca, categoria, preco }, 1).ok,
+      true,
+    );
+    assert.equal(pedido.resumo().dados.tributos, tributos, categoria);
+  }
+});
+
+test('pedido cancelado bloqueia inclusão e remoção de itens', () => {
+  const pedido = novoPedido();
+  assert.equal(pedido.adicionarItem(mouse, 1).ok, true);
+  assert.equal(pedido.cancelar(criarEstoque(mouse)).ok, true);
+  const itens = pedido.itens;
+  for (const resultado of [
+    pedido.adicionarItem(livro, 1),
+    pedido.removerItem(mouse.id),
+  ]) {
+    assert.equal(resultado.ok, false);
+    assert.match(resultado.erros[0], /cancelado/);
+  }
+  assert.deepEqual(pedido.itens, itens);
+});
+
+test('pedido cancelado bloqueia aplicação e remoção de cupons', () => {
+  const pedido = novoPedido();
+  assert.equal(pedido.adicionarItem(mouse, 1).ok, true);
+  assert.equal(pedido.aplicarCupom(bemVindo()).ok, true);
+  assert.equal(pedido.cancelar(criarEstoque(mouse)).ok, true);
+  for (const resultado of [
+    pedido.aplicarCupom(pda15()),
+    pedido.removerCupom('BEMVINDO10'),
+  ]) {
+    assert.equal(resultado.ok, false);
+    assert.match(resultado.erros[0], /cancelado/);
+  }
+  assert.deepEqual(pedido.resumo().dados.cupons, ['BEMVINDO10']);
+});
+
 describe('Pedido: itens', () => {
   test('novo pedido começa aberto e sem itens', () => {
     const pedido = novoPedido();
