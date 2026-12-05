@@ -388,6 +388,26 @@ O banco fica em `data/mercadoagil.sqlite`, criado a partir de [`data/schema.sql`
 
 **Como a gravação funciona:** cada operação bem-sucedida regrava o estado completo dentro de uma transação. Uma revisão numerada impede que duas sessões sobrescrevam uma à outra: quem gravar depois recebe a mensagem de que os dados mudaram e recarrega.
 
+### Modelagem do Banco de Dados — PostgreSQL (M2)
+
+Para a evolução do MercadoÁgil 2.0, foi proposta uma modelagem relacional em PostgreSQL, composta por nove tabelas, com chaves primárias, chaves estrangeiras e relacionamentos 1:1, 1:N e N:N.
+
+#### Diagrama Entidade-Relacionamento (DER)
+
+![Diagrama Entidade-Relacionamento](docs/der-mercadoagil.png)
+
+O código-fonte editável está disponível em [docs/der-mercadoagil.dbml](docs/der-mercadoagil.dbml).
+
+#### Normalização do Banco de Dados (3FN)
+
+O modelo foi estruturado seguindo os princípios da Primeira, Segunda e Terceira Formas Normais (1FN, 2FN e 3FN), buscando reduzir redundâncias e garantir a integridade dos dados.
+
+As categorias foram separadas dos produtos para evitar a repetição de nomes, alíquotas e comissões. Os relacionamentos N:N são representados pelas tabelas intermediárias `itens_pedido` e `pedidos_cupons`.
+
+A tabela `itens_pedido` armazena o preço unitário, a alíquota e a comissão aplicados no momento da compra, preservando o histórico financeiro. A região de entrega será derivada da UF do cliente, evitando informações redundantes.
+
+Os valores calculados dos pedidos, como subtotal, descontos, frete, tributos e total, serão armazenados intencionalmente para preservar os resultados financeiros das compras. A consistência desses valores será garantida pela camada de serviço.
+
 ### Privacidade (LGPD)
 
 - As **respostas** do sistema não mostram o CPF do cliente.
@@ -462,6 +482,8 @@ Os testes cobrem, entre outros: cadastros e validações, pedidos e itens, cupon
 | [docs/padroes-de-desenvolvimento.md](docs/padroes-de-desenvolvimento.md) | Nomes, formatação, classes, validação, privacidade, regras de negócio e checklist de testes |
 | [src/config/regras.js](src/config/regras.js) | Todas as taxas e limites do sistema |
 | [data/schema.sql](data/schema.sql) | Estrutura do banco |
+| [docs/der-mercadoagil.png](docs/der-mercadoagil.png) | Diagrama Entidade-Relacionamento do M2 |
+| [docs/der-mercadoagil.dbml](docs/der-mercadoagil.dbml) | Código-fonte editável do DER |
 
 ### Links no GitHub
 
