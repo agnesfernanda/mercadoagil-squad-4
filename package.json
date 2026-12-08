@@ -22,6 +22,7 @@
   },
   "homepage": "https://github.com/azevaldo/mercadoagil-squad-4#readme",
   "dependencies": {
+    "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "zod": "^4.6.7"
   },
