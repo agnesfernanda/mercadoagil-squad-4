@@ -112,3 +112,17 @@ As alterações desta atividade foram restritas ao escopo de pedidos e cálculos
 ---
 
 Documento elaborado por: Yasmim Ferreira Marcolino
+
+## Integração dos endpoints de escrita com a autenticação
+
+O middleware de autenticação do Lucas deve executar antes das rotas de escrita
+de pedidos. O controller espera que o middleware preencha
+`req.usuario = { id, papel }`. Para clientes, `papel` deve ser `cliente` e
+`id` deve corresponder a `Cliente.usuario_id`. O serviço usa o ID interno do
+cliente para verificar a propriedade do pedido e a UF cadastrada para calcular o
+frete. Sem esse contexto, as operações retornam HTTP 401.
+
+`POST /pedidos/:id/cupons` recebe `{"codigo":"BEMVINDO10"}`. O serviço vincula
+o cupom ao pedido aberto do titular e recalcula os valores na mesma transação.
+A resposta HTTP 200 contém o ID, o status e os valores atualizados do pedido.
+O contexto de autenticação controlado existe apenas nos testes HTTP locais.
