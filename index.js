@@ -1,5 +1,10 @@
-import 'dotenv/config';
-import app from './src/app.js';
+import { Router } from 'express';
+import pedidosRouter from './pedidos.routes.js';
+import authRouter from './auth.routes.js';
 
-const PORTA = process.env.PORT || 3000;
-app.listen(PORTA, () => console.log(`API na porta ${PORTA}`));
+const router = Router();
+router.use('/auth', authRouter);
+router.use('/pedidos', pedidosRouter);
+// produtos, cupons e relatórios entram aqui depois
+
+export default router;
