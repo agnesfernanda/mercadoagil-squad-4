@@ -5,6 +5,7 @@ import {
   paraItemCalculo,
   paraCupomCalculo,
   paraDadosFinanceiros,
+  paraItemFinanceiro,
 } from '../src/services/pedidoMapper.js';
 
 import {
@@ -113,5 +114,37 @@ test('converte os resultados financeiros para o contrato do Sequelize', () => {
     frete: 28,
     tributos: 14.4,
     total: 193,
+  });
+});
+
+test('adapta os dados financeiros do item para o service', () => {
+  const item = {
+    preco_unitario: '120.00',
+    quantidade: 1,
+    aliquota_aplicada: '12.00',
+    comissao_aplicada: '8.00',
+    produto: {
+      categoria: {
+        nome: 'Eletronicos',
+      },
+      vendedor: {
+        nome_loja: 'TechBahia',
+        cnpj: '11222333000181',
+      },
+    },
+  };
+
+  assert.deepEqual(paraItemFinanceiro(item), {
+    precoUnitario: '120.00',
+    quantidade: 1,
+    aliquotaAplicada: '12.00',
+    comissaoAplicada: '8.00',
+    produto: {
+      categoria: 'Eletronicos',
+      vendedor: {
+        nomeLoja: 'TechBahia',
+        cnpj: '11222333000181',
+      },
+    },
   });
 });

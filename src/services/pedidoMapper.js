@@ -26,3 +26,20 @@ export function paraDadosFinanceiros(calculo) {
     total: calculo.total,
   };
 }
+
+export function paraItemFinanceiro(item) {
+  const produto = item.produto;
+
+  return {
+    ...paraItemCalculo(item),
+    aliquotaAplicada: item.aliquota_aplicada,
+    comissaoAplicada: item.comissao_aplicada,
+    produto: {
+      categoria: produto.categoria.nome,
+      vendedor: {
+        nomeLoja: produto.vendedor.nome_loja,
+        cnpj: produto.vendedor.cnpj,
+      },
+    },
+  };
+}

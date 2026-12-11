@@ -4,6 +4,8 @@ import {
   FRETE_GRATIS_A_PARTIR_DE,
   FRETE_POR_REGIAO,
   FRETE_POR_UNIDADE,
+  TRIBUTOS_POR_CATEGORIA,
+  COMISSOES_POR_CATEGORIA,
 } from '../config/regras.js';
 
 import {
@@ -11,6 +13,7 @@ import {
   formatarReais,
   fracaoDecimal,
   paraCentavos,
+  arredondarDinheiro,
 } from '../utils/dinheiro.js';
 
 export class ErroCalculoPedido extends RangeError {}
@@ -52,9 +55,12 @@ export function centavosDosItens(itens, percentual = () => 100) {
   const parcelas = itens.map((item) => {
     precoValido(item);
     const { numerador, divisor } = fracaoDecimal(item.precoUnitario);
+
+    const taxa = fracaoDecimal(percentual(item));
+
     return {
-      numerador: numerador * BigInt(item.quantidade) * BigInt(percentual(item)),
-      divisor,
+      numerador: numerador * BigInt(item.quantidade) * taxa.numerador,
+      divisor: divisor * taxa.divisor,
     };
   });
   const divisor = parcelas.reduce(
@@ -209,4 +215,70 @@ export function calcularFrete(
       ) / 100;
 
   return frete;
+}
+
+function taxaDoItem(item, campo, taxas) {
+  if (!Object.hasOwn(item, campo)) {
+    return Math.round(taxas[item.produto.categoria] * 100);
+  }
+
+  const taxa = numeroNaoNegativo(item[campo]);
+
+  if (taxa === null || taxa > 100) {
+    throw new ErroCalculoPedido('Taxa financeira inválida.');
+  }
+
+  return item[campo];
+}
+
+export function calcularPedido(itens, cupons, regiaoEntrega) {
+  const subtotal = subtotalDe(itens);
+
+  const unidades = itens.reduce((soma, { quantidade }) => soma + quantidade, 0);
+
+  const { descontos, valorComDescontos } = calcularDescontos(subtotal, cupons);
+
+  const frete = calcularFrete(
+    valorComDescontos,
+    cupons,
+    regiaoEntrega,
+    unidades,
+  );
+
+  const total = arredondarDinheiro(Math.max(0, valorComDescontos + frete));
+
+  const tributos =
+    centavosDosItens(itens, (item) =>
+      taxaDoItem(item, 'aliquotaAplicada', TRIBUTOS_POR_CATEGORIA),
+    ) / 100;
+
+  const porVendedor = Object.groupBy(
+    itens,
+    ({ produto }) => produto.vendedor.cnpj,
+  );
+
+  const porVendedorEmCentavos = Object.entries(porVendedor).map(
+    ([vendedorCnpj, itens]) => ({
+      vendedor: itens[0].produto.vendedor.nomeLoja,
+      vendedorCnpj,
+      bruto: centavosDosItens(itens),
+      comissao: centavosDosItens(itens, (item) =>
+        taxaDoItem(item, 'comissaoAplicada', COMISSOES_POR_CATEGORIA),
+      ),
+    }),
+  );
+
+  const comissao =
+    porVendedorEmCentavos.reduce((total, linha) => total + linha.comissao, 0) /
+    100;
+
+  const repasses = porVendedorEmCentavos.map((linha) => ({
+    vendedor: linha.vendedor,
+    vendedorCnpj: linha.vendedorCnpj,
+    bruto: linha.bruto / 100,
+    comissao: linha.comissao / 100,
+    repasse: (linha.bruto - linha.comissao) / 100,
+  }));
+
+  return { subtotal, descontos, frete, tributos, total, comissao, repasses };
 }

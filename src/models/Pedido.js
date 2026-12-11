@@ -1,9 +1,4 @@
-import {
-  COMISSOES_POR_CATEGORIA,
-  TRIBUTOS_POR_CATEGORIA,
-} from '../config/regras.js';
-
-import { arredondarDinheiro, formatarReais } from '../utils/dinheiro.js';
+import { formatarReais } from '../utils/dinheiro.js';
 
 import { sucesso, falha } from '../utils/extra.js';
 import { Cliente } from './Cliente.js';
@@ -13,11 +8,9 @@ import { Vendedor } from './Vendedor.js';
 
 import {
   ErroCalculoPedido,
-  centavosDosItens,
   subtotalDe,
   validarCupons,
-  calcularDescontos,
-  calcularFrete,
+  calcularPedido,
 } from '../services/pedidoService.js';
 
 export class Pedido {
@@ -369,61 +362,11 @@ export class Pedido {
   }
 
   #calcular() {
-    const subtotal = subtotalDe(this.#itens);
-    const unidades = this.#itens.reduce(
-      (soma, { quantidade }) => soma + quantidade,
-      0,
-    );
-
-    // Calcula o frete do pedido
-    const { descontos, valorComDescontos } = calcularDescontos(
-      subtotal,
-      this.#cupons,
-    );
-
-    // 4) Frete: um só por pedido, grátis com cupom de frete ou a partir de R$ 300,00
-    const frete = calcularFrete(
-      valorComDescontos,
+    return calcularPedido(
+      this.#itens,
       this.#cupons,
       this.#cliente.regiaoEntrega,
-      unidades,
     );
-
-    const total = arredondarDinheiro(Math.max(0, valorComDescontos + frete));
-
-    const tributos =
-      centavosDosItens(this.#itens, ({ produto }) =>
-        Math.round(TRIBUTOS_POR_CATEGORIA[produto.categoria] * 100),
-      ) / 100;
-
-    const porVendedor = Object.groupBy(
-      this.#itens,
-      ({ produto }) => produto.vendedor.cnpj,
-    );
-    const porVendedorEmCentavos = Object.entries(porVendedor).map(
-      ([vendedorCnpj, itens]) => ({
-        vendedor: itens[0].produto.vendedor.nomeLoja,
-        vendedorCnpj,
-        bruto: centavosDosItens(itens),
-        comissao: centavosDosItens(itens, ({ produto }) =>
-          Math.round(COMISSOES_POR_CATEGORIA[produto.categoria] * 100),
-        ),
-      }),
-    );
-    const comissao =
-      porVendedorEmCentavos.reduce(
-        (total, linha) => total + linha.comissao,
-        0,
-      ) / 100;
-    const repasses = porVendedorEmCentavos.map((linha) => ({
-      vendedor: linha.vendedor,
-      vendedorCnpj: linha.vendedorCnpj,
-      bruto: linha.bruto / 100,
-      comissao: linha.comissao / 100,
-      repasse: (linha.bruto - linha.comissao) / 100,
-    }));
-
-    return { subtotal, descontos, frete, tributos, total, comissao, repasses };
   }
 
   removerCupom(codigo) {
