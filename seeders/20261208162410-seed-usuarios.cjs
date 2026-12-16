@@ -4,9 +4,13 @@ const bcrypt = require('bcrypt');
 
 module.exports = {
   async up(queryInterface) {
-    if (process.env.NODE_ENV === 'production' ||
-        process.env.DB_LOCAL !== 'pglite') {
-      throw new Error('Seeder de usuarios permitido apenas no ambiente local PGlite');
+    const permitido =
+      process.env.DB_LOCAL === 'pglite' ||
+      process.env.ALLOW_DEMO_SEED === 'true';
+    if (!permitido) {
+      throw new Error(
+        'Seeder de usuarios permitido apenas no PGlite local ou com ALLOW_DEMO_SEED=true',
+      );
     }
 
     const senhaHash = await bcrypt.hash('MercadoAgil@123', 10);

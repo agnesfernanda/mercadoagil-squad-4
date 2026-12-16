@@ -4,8 +4,8 @@ info:
   description: API REST de gerenciamento de pedidos de marketplace.
   version: 2.0.0
 servers:
-- url: http://localhost:3000
-  description: Ambiente local
+- url: /
+  description: Servidor atual (local ou Render)
 paths:
   /saude:
     get:
