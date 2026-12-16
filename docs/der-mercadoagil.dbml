@@ -1,0 +1,116 @@
+
+Enum papel_usuario {
+  cliente
+  vendedor
+  admin
+}
+
+Enum status_pedido {
+  aberto
+  confirmado
+  cancelado
+}
+
+Enum tipo_cupom {
+  percentual
+  fixo
+  frete
+}
+
+Table usuarios {
+  id integer [pk, increment]
+  email varchar(255) [not null, unique]
+  senha varchar(255) [not null]
+  papel papel_usuario [not null]
+}
+
+Table clientes {
+  id integer [pk, increment]
+  usuario_id integer [not null, unique]
+  nome varchar(150) [not null]
+  cpf varchar(11) [not null, unique]
+  uf char(2) [not null]
+}
+
+Table vendedores {
+  id integer [pk, increment]
+  usuario_id integer [not null, unique]
+  nome_loja varchar(150) [not null]
+  cnpj varchar(14) [not null, unique]
+}
+
+Ref: usuarios.id - clientes.usuario_id
+Ref: usuarios.id - vendedores.usuario_id
+
+Table categorias {
+  id integer [pk, increment]
+  nome varchar(100) [not null, unique]
+  aliquota decimal(5,2) [not null, check: `aliquota BETWEEN 0 AND 100`]
+  comissao decimal(5,2) [not null, check: `comissao BETWEEN 0 AND 100`]
+}
+
+Table produtos {
+  id integer [pk, increment]
+  vendedor_id integer [not null]
+  categoria_id integer [not null]
+  nome varchar(150) [not null]
+  preco decimal(10,2) [not null, check: `preco > 0`]
+  estoque integer [not null, default: 0, check: `estoque >= 0`]
+  ativo boolean [not null, default: true]
+}
+
+Ref: vendedores.id < produtos.vendedor_id
+Ref: categorias.id < produtos.categoria_id
+
+Table pedidos {
+  id integer [pk, increment]
+  cliente_id integer [not null]
+  status status_pedido [not null, default: 'aberto']
+  subtotal decimal(10,2) [not null, default: 0, check: `subtotal >= 0`]
+  desconto decimal(10,2) [not null, default: 0, check: `desconto >= 0`]
+  frete decimal(10,2) [not null, default: 0, check: `frete >= 0`]
+  tributos decimal(10,2) [not null, default: 0, check: `tributos >= 0`]
+  total decimal(10,2) [not null, default: 0, check: `total >= 0`]
+  data_criacao timestamp [not null, default: `now()`]
+}
+
+Table itens_pedido {
+  id integer [pk, increment]
+  pedido_id integer [not null]
+  produto_id integer [not null]
+  quantidade integer [not null, check: `quantidade > 0`]
+  preco_unitario decimal(10,2) [not null, check: `preco_unitario > 0`]
+  aliquota_aplicada decimal(5,2) [not null, check: `aliquota_aplicada BETWEEN 0 AND 100`]
+  comissao_aplicada decimal(5,2) [not null, check: `comissao_aplicada BETWEEN 0 AND 100`]
+
+  indexes {
+    (pedido_id, produto_id) [unique]
+  }
+}
+
+Ref: clientes.id < pedidos.cliente_id
+Ref: pedidos.id < itens_pedido.pedido_id
+Ref: produtos.id < itens_pedido.produto_id [delete: restrict]
+
+Table cupons {
+  id integer [pk, increment]
+  codigo varchar(50) [not null, unique]
+  tipo tipo_cupom [not null]
+  valor decimal(10,2) [not null, check: `valor >= 0`]
+  validade date [not null]
+  valor_minimo decimal(10,2) [not null, default: 0, check: `valor_minimo >= 0`]
+  cumulativo boolean [not null, default: false]
+  ativo boolean [not null, default: true]
+}
+
+Table pedidos_cupons {
+  pedido_id integer [not null]
+  cupom_id integer [not null]
+
+  indexes {
+    (pedido_id, cupom_id) [pk]
+  }
+}
+
+Ref: pedidos.id < pedidos_cupons.pedido_id
+Ref: cupons.id < pedidos_cupons.cupom_id [delete: restrict]

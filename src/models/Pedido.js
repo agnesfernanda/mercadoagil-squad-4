@@ -1,24 +1,24 @@
 import {
   COMISSOES_POR_CATEGORIA,
-  FRETE_GRATIS_A_PARTIR_DE,
-  FRETE_POR_REGIAO,
-  FRETE_POR_UNIDADE,
-  LIMITE_CUPONS_POR_PEDIDO,
-  TETO_DESCONTO_PERCENTUAL,
   TRIBUTOS_POR_CATEGORIA,
 } from '../config/regras.js';
+
 import { arredondarDinheiro, formatarReais } from '../utils/dinheiro.js';
+
 import { sucesso, falha } from '../utils/extra.js';
 import { Cliente } from './Cliente.js';
 import { CupomDesconto } from './CupomDesconto.js';
 import { Produto } from './Produto.js';
 import { Vendedor } from './Vendedor.js';
 
-const valorDoItem = ({ precoUnitario, quantidade }) =>
-  precoUnitario * quantidade;
-
-const subtotalDe = (itens) =>
-  arredondarDinheiro(itens.reduce((soma, item) => soma + valorDoItem(item), 0));
+import {
+  ErroCalculoPedido,
+  centavosDosItens,
+  subtotalDe,
+  validarCupons,
+  calcularDescontos,
+  calcularFrete,
+} from '../services/pedidoService.js';
 
 export class Pedido {
   #id;
@@ -213,24 +213,29 @@ export class Pedido {
     const erroEdicao = this.#erroDeEdicao();
     if (erroEdicao) return falha([erroEdicao]);
 
-    const erros = this.#validarCupons([...this.#cupons, cupom]);
-    if (erros.length > 0) return falha(erros);
+    const validacao = this.#validarCupons([...this.#cupons, cupom]);
+    if (!validacao.ok) return validacao;
 
     this.#cupons = [...this.#cupons, cupom];
     return sucesso({ id: this.#id, cupons: this.#cupons.map((c) => c.codigo) });
   }
 
   resumo() {
+    return this.#executarCalculo(() => this.#resumir());
+  }
+
+  #resumir() {
     const calculo = this.#calculoFinal ?? this.#calcular();
 
-    return sucesso({
+    return {
       id: this.#id,
       status: this.#status,
       cliente: this.#cliente.nome,
-      itens: this.#itens.map((item) => ({
+      itens: this.#itens.map((item, indice) => ({
         produto: item.produto.nome,
         quantidade: item.quantidade,
-        valor: arredondarDinheiro(valorDoItem(item)),
+        valor:
+          this.#itensFinanceiros?.[indice]?.valorBruto ?? subtotalDe([item]),
       })),
       cupons: this.#cupons.map((cupom) => cupom.codigo),
       ...calculo,
@@ -244,7 +249,7 @@ export class Pedido {
               repasse,
             }))
           : [],
-    });
+    };
   }
 
   dadosFinanceiros() {
@@ -274,26 +279,30 @@ export class Pedido {
     }
 
     // Cupons são conferidos de novo: podem ter vencido depois de aplicados
-    const errosCupons = this.#validarCupons(this.#cupons);
-    if (errosCupons.length > 0) return falha(errosCupons);
+    const validacao = this.#validarCupons(this.#cupons);
+    if (!validacao.ok) return validacao;
 
+    const calculo = this.#executarCalculo(() => ({
+      final: this.#calcular(),
+      itensFinanceiros: this.#itens.map((item) => ({
+        produtoId: item.produto.id,
+        produto: item.produto.nome,
+        categoria: item.produto.categoria,
+        vendedor: item.produto.vendedor.nomeLoja,
+        vendedorCnpj: item.produto.vendedor.cnpj,
+        quantidade: item.quantidade,
+        valorBruto: subtotalDe([item]),
+      })),
+    }));
+    if (!calculo.ok) return calculo;
     // Tudo ou nada: o Estoque confere todos os itens antes de dar baixa
     const baixa = estoque.baixar(this.#itens);
     if (!baixa.ok) return baixa;
 
-    const calculoFinal = this.#calcular();
     this.#status = 'confirmado';
-    this.#calculoFinal = calculoFinal;
+    this.#calculoFinal = calculo.dados.final;
     this.#confirmadoEm = new Date();
-    this.#itensFinanceiros = this.#itens.map((item) => ({
-      produtoId: item.produto.id,
-      produto: item.produto.nome,
-      categoria: item.produto.categoria,
-      vendedor: item.produto.vendedor.nomeLoja,
-      vendedorCnpj: item.produto.vendedor.cnpj,
-      quantidade: item.quantidade,
-      valorBruto: arredondarDinheiro(valorDoItem(item)),
-    }));
+    this.#itensFinanceiros = calculo.dados.itensFinanceiros;
     this.#congelarDados();
 
     return sucesso({
@@ -327,7 +336,9 @@ export class Pedido {
 
   // Troca os itens só se os cupons aplicados continuam atingindo o subtotal mínimo
   #trocarItens(novosItens) {
-    const subtotal = subtotalDe(novosItens);
+    const calculo = this.#executarCalculo(() => subtotalDe(novosItens));
+    if (!calculo.ok) return calculo;
+    const subtotal = calculo.dados;
 
     const erros = this.#cupons
       .filter((cupom) => !cupom.atingeMinimo(subtotal))
@@ -343,47 +354,18 @@ export class Pedido {
 
   // Regras de cupom: limite, repetição, cumulatividade, validade e valor mínimo
   #validarCupons(lista, itens = this.#itens) {
-    const subtotal = subtotalDe(itens);
+    const resultado = this.#executarCalculo(() => validarCupons(lista, itens));
+    if (!resultado.ok) return resultado;
+    return resultado.dados.length > 0 ? falha(resultado.dados) : resultado;
+  }
 
-    const codigos = lista.map((cupom) => cupom.codigo);
-    const repetidos = [
-      ...new Set(
-        codigos.filter((codigo, indice) => codigos.indexOf(codigo) !== indice),
-      ),
-    ];
-    const naoCumulativo = lista.find((cupom) => !cupom.cumulativo);
-
-    const erroLimite =
-      lista.length > LIMITE_CUPONS_POR_PEDIDO
-        ? [`O pedido aceita no máximo ${LIMITE_CUPONS_POR_PEDIDO} cupons.`]
-        : [];
-
-    const erroRepetido = repetidos.map(
-      (codigo) => `O cupom ${codigo} já está no pedido.`,
-    );
-
-    const erroCumulativo =
-      lista.length > 1 && naoCumulativo
-        ? [
-            `O cupom ${naoCumulativo.codigo} não é cumulativo e só pode ser usado sozinho.`,
-          ]
-        : [];
-
-    const errosPorCupom = lista.flatMap((cupom) => [
-      ...(cupom.estaValido() ? [] : [`O cupom ${cupom.codigo} está vencido.`]),
-      ...(cupom.atingeMinimo(subtotal)
-        ? []
-        : [
-            `O cupom ${cupom.codigo} exige subtotal mínimo de ${formatarReais(cupom.valorMinimo)}.`,
-          ]),
-    ]);
-
-    return [
-      ...erroLimite,
-      ...erroRepetido,
-      ...erroCumulativo,
-      ...errosPorCupom,
-    ];
+  #executarCalculo(calcular) {
+    try {
+      return sucesso(calcular());
+    } catch (erro) {
+      if (!(erro instanceof ErroCalculoPedido)) throw erro;
+      return falha([erro.message]);
+    }
   }
 
   #calcular() {
@@ -393,92 +375,57 @@ export class Pedido {
       0,
     );
 
-    // 1) Percentuais, em sequência sobre o restante
-    const aposPercentuais = this.#cupons
-      .filter((cupom) => cupom.tipo === 'percentual')
-      .reduce(
-        (restante, cupom) =>
-          arredondarDinheiro(restante * (1 - cupom.valor / 100)),
-        subtotal,
-      );
-
-    // 2) Fixos, descontando o valor em reais sem passar de zero
-    const aposFixos = this.#cupons
-      .filter((cupom) => cupom.tipo === 'fixo')
-      .reduce(
-        (restante, cupom) =>
-          Math.max(0, arredondarDinheiro(restante - cupom.valor)),
-        aposPercentuais,
-      );
-
-    // 3) Teto: os descontos sobre os itens nunca passam de 30% do subtotal
-    const teto = arredondarDinheiro(subtotal * TETO_DESCONTO_PERCENTUAL);
-    const descontos = arredondarDinheiro(Math.min(subtotal - aposFixos, teto));
-    const valorComDescontos = arredondarDinheiro(subtotal - descontos);
+    // Calcula o frete do pedido
+    const { descontos, valorComDescontos } = calcularDescontos(
+      subtotal,
+      this.#cupons,
+    );
 
     // 4) Frete: um só por pedido, grátis com cupom de frete ou a partir de R$ 300,00
-    const temCupomFrete = this.#cupons.some((cupom) => cupom.tipo === 'frete');
-    const freteGratis =
-      temCupomFrete || valorComDescontos >= FRETE_GRATIS_A_PARTIR_DE;
-    //  console.log(this.#cliente.,this.#cliente.regiaoEntrega)
-    const frete = freteGratis
-      ? 0
-      : arredondarDinheiro(
-          FRETE_POR_REGIAO[this.#cliente.regiaoEntrega] +
-            unidades * FRETE_POR_UNIDADE,
-        );
+    const frete = calcularFrete(
+      valorComDescontos,
+      this.#cupons,
+      this.#cliente.regiaoEntrega,
+      unidades,
+    );
 
     const total = arredondarDinheiro(Math.max(0, valorComDescontos + frete));
 
-    // Tributos e comissão são calculados sobre o valor dos itens, antes dos descontos
-    const linhas = this.#itens.map((item) => {
-      const { produto } = item;
-      const valorBruto = valorDoItem(item);
-      return {
-        vendedor: produto.vendedor,
-        valorBruto,
-        tributo: valorBruto * TRIBUTOS_POR_CATEGORIA[produto.categoria],
-        comissao: valorBruto * COMISSOES_POR_CATEGORIA[produto.categoria],
-      };
-    });
+    const tributos =
+      centavosDosItens(this.#itens, ({ produto }) =>
+        Math.round(TRIBUTOS_POR_CATEGORIA[produto.categoria] * 100),
+      ) / 100;
 
-    const soma = (valores) =>
-      valores.reduce((acumulado, valor) => acumulado + valor, 0);
-    const tributos = arredondarDinheiro(
-      soma(linhas.map((linha) => linha.tributo)),
+    const porVendedor = Object.groupBy(
+      this.#itens,
+      ({ produto }) => produto.vendedor.cnpj,
     );
-    const comissao = arredondarDinheiro(
-      soma(linhas.map((linha) => linha.comissao)),
+    const porVendedorEmCentavos = Object.entries(porVendedor).map(
+      ([vendedorCnpj, itens]) => ({
+        vendedor: itens[0].produto.vendedor.nomeLoja,
+        vendedorCnpj,
+        bruto: centavosDosItens(itens),
+        comissao: centavosDosItens(itens, ({ produto }) =>
+          Math.round(COMISSOES_POR_CATEGORIA[produto.categoria] * 100),
+        ),
+      }),
     );
-
-    // Repasse por vendedor: valor bruto dos itens dele menos a comissão desses itens
-    const porVendedor = linhas.reduce((acumulado, linha) => {
-      const atual = acumulado[linha.vendedor.cnpj] ?? {
-        vendedor: linha.vendedor.nomeLoja,
-        vendedorCnpj: linha.vendedor.cnpj,
-        bruto: 0,
-        comissao: 0,
-      };
-      return {
-        ...acumulado,
-        [linha.vendedor.cnpj]: {
-          ...atual,
-          bruto: atual.bruto + linha.valorBruto,
-          comissao: atual.comissao + linha.comissao,
-        },
-      };
-    }, {});
-
-    const repasses = Object.values(porVendedor).map((linha) => ({
+    const comissao =
+      porVendedorEmCentavos.reduce(
+        (total, linha) => total + linha.comissao,
+        0,
+      ) / 100;
+    const repasses = porVendedorEmCentavos.map((linha) => ({
       vendedor: linha.vendedor,
       vendedorCnpj: linha.vendedorCnpj,
-      bruto: arredondarDinheiro(linha.bruto),
-      comissao: arredondarDinheiro(linha.comissao),
-      repasse: arredondarDinheiro(linha.bruto - linha.comissao),
+      bruto: linha.bruto / 100,
+      comissao: linha.comissao / 100,
+      repasse: (linha.bruto - linha.comissao) / 100,
     }));
 
     return { subtotal, descontos, frete, tributos, total, comissao, repasses };
   }
+
   removerCupom(codigo) {
     const erroEdicao = this.#erroDeEdicao();
     if (erroEdicao) return falha([erroEdicao]);

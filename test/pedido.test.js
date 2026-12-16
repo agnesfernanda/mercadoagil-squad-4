@@ -62,6 +62,148 @@ const criarEstoque = (...produtos) => {
 
 const novoPedido = () => new Pedido(1, cliente);
 
+test('arredonda tributos de alimentos em torno de meio centavo', () => {
+  for (const [preco, esperado] of [
+    [80.29, 4.01],
+    [80.3, 4.02],
+    [80.31, 4.02],
+    [80.299, 4.01],
+    ['80.30', 4.02],
+  ]) {
+    const pedido = novoPedido();
+    assert.equal(
+      pedido.adicionarItem({ ...caneca, categoria: 'alimentos', preco }, 1).ok,
+      true,
+    );
+    assert.equal(pedido.resumo().dados.tributos, esperado, String(preco));
+  }
+});
+
+test('soma as frações do tributo antes de arredondar o pedido', () => {
+  const pedido = novoPedido();
+  assert.equal(pedido.adicionarItem({ ...caneca, preco: 0.02 }, 1).ok, true);
+  assert.equal(
+    pedido.adicionarItem({ ...caneca, id: 9, preco: 0.02 }, 2).ok,
+    true,
+  );
+  assert.equal(pedido.resumo().dados.tributos, 0.01);
+});
+
+test('erro de cálculo na confirmação não dá baixa no estoque', () => {
+  const estoque = criarEstoque(mouse);
+  const pedido = new Pedido(1, { ...cliente, regiaoEntrega: 'BA' });
+  assert.equal(pedido.adicionarItem(mouse, 1).ok, true);
+  const erro = { ok: false, erros: ['Região de entrega inválida.'] };
+  assert.deepEqual(pedido.resumo(), erro);
+  assert.deepEqual(pedido.confirmar(estoque), erro);
+  assert.equal(pedido.status, 'aberto');
+  assert.equal(estoque.disponivel(mouse.id), 10);
+});
+
+test('pedido mantém o contrato de falha ao rejeitar item acima do limite monetário', () => {
+  const pedido = novoPedido();
+  assert.equal(pedido.adicionarItem(mouse, 1).ok, true);
+  assert.deepEqual(pedido.adicionarItem(mouse, Number.MAX_SAFE_INTEGER), {
+    ok: false,
+    erros: ['Quantidade do item inválida.'],
+  });
+  assert.deepEqual(pedido.adicionarItem(mouse, 1_000_000_000_000), {
+    ok: false,
+    erros: ['Valor monetário acima do limite de cálculo.'],
+  });
+  assert.equal(pedido.itens[0].quantidade, 1);
+});
+
+test('preço legado de 10,075 mantém saldo, bruto do item e repasse coerentes', () => {
+  const pedido = novoPedido();
+  const produto = { ...caneca, preco: 10.075 };
+  assert.equal(pedido.adicionarItem(produto, 7).ok, true);
+  assert.equal(pedido.confirmar(criarEstoque(produto)).ok, true);
+  const resumo = pedido.resumo().dados;
+  assert.equal(resumo.subtotal, 70.53);
+  assert.equal(resumo.itens[0].valor, 70.53);
+  assert.equal(pedido.dadosFinanceiros().itens[0].valorBruto, 70.53);
+  assert.deepEqual(resumo.repasses, [
+    { vendedor: 'TechBahia', bruto: 70.53, comissao: 7.05, repasse: 63.48 },
+  ]);
+});
+
+test('comissão de preço legado arredonda 11,5 centavos para 12', () => {
+  const pedido = novoPedido();
+  const produto = { ...caneca, preco: 0.575 };
+  assert.equal(pedido.adicionarItem(produto, 2).ok, true);
+  assert.equal(pedido.confirmar(criarEstoque(produto)).ok, true);
+  assert.deepEqual(pedido.resumo().dados.repasses, [
+    { vendedor: 'TechBahia', bruto: 1.15, comissao: 0.12, repasse: 1.03 },
+  ]);
+});
+
+test('restaura os valores gravados antes da correção do arredondamento', () => {
+  const pedido = novoPedido();
+  const produto = { ...caneca, preco: 10.075 };
+  assert.equal(pedido.adicionarItem(produto, 1).ok, true);
+  assert.equal(pedido.confirmar(criarEstoque(produto)).ok, true);
+  const estado = pedido.exportarEstado();
+  estado.calculoFinal = { ...estado.calculoFinal, subtotal: 10.07 };
+  estado.itensFinanceiros = [
+    { ...estado.itensFinanceiros[0], valorBruto: 10.07 },
+  ];
+
+  const restaurado = Pedido.restaurarEstado(estado, {});
+  assert.equal(restaurado.resumo().dados.subtotal, 10.07);
+  assert.equal(restaurado.resumo().dados.itens[0].valor, 10.07);
+  assert.equal(restaurado.dadosFinanceiros().itens[0].valorBruto, 10.07);
+});
+
+test('aplica todas as alíquotas atuais com arredondamento no centavo esperado', () => {
+  for (const [categoria, preco, tributos] of [
+    ['eletronicos', 0.04, 0],
+    ['eletronicos', 0.05, 0.01],
+    ['livros', 999999.99, 0],
+    ['alimentos', 0.1, 0.01],
+    ['vestuario', 0.06, 0],
+    ['vestuario', 0.07, 0.01],
+    ['casa', 0.05, 0.01],
+  ]) {
+    const pedido = novoPedido();
+    assert.equal(
+      pedido.adicionarItem({ ...caneca, categoria, preco }, 1).ok,
+      true,
+    );
+    assert.equal(pedido.resumo().dados.tributos, tributos, categoria);
+  }
+});
+
+test('pedido cancelado bloqueia inclusão e remoção de itens', () => {
+  const pedido = novoPedido();
+  assert.equal(pedido.adicionarItem(mouse, 1).ok, true);
+  assert.equal(pedido.cancelar(criarEstoque(mouse)).ok, true);
+  const itens = pedido.itens;
+  for (const resultado of [
+    pedido.adicionarItem(livro, 1),
+    pedido.removerItem(mouse.id),
+  ]) {
+    assert.equal(resultado.ok, false);
+    assert.match(resultado.erros[0], /cancelado/);
+  }
+  assert.deepEqual(pedido.itens, itens);
+});
+
+test('pedido cancelado bloqueia aplicação e remoção de cupons', () => {
+  const pedido = novoPedido();
+  assert.equal(pedido.adicionarItem(mouse, 1).ok, true);
+  assert.equal(pedido.aplicarCupom(bemVindo()).ok, true);
+  assert.equal(pedido.cancelar(criarEstoque(mouse)).ok, true);
+  for (const resultado of [
+    pedido.aplicarCupom(pda15()),
+    pedido.removerCupom('BEMVINDO10'),
+  ]) {
+    assert.equal(resultado.ok, false);
+    assert.match(resultado.erros[0], /cancelado/);
+  }
+  assert.deepEqual(pedido.resumo().dados.cupons, ['BEMVINDO10']);
+});
+
 describe('Pedido: itens', () => {
   test('novo pedido começa aberto e sem itens', () => {
     const pedido = novoPedido();
@@ -273,6 +415,100 @@ describe('Pedido: cálculo', () => {
     // Subtotal 100 - 30 de desconto = 70, + frete do Nordeste (R$ 25 + R$ 1,50)
     assert.equal(resumo.descontos, 30);
     assert.equal(resumo.total, 96.5);
+  });
+
+  test('arredonda para baixo o teto quando ele tem fração de centavo', () => {
+    const casos = [
+      { subtotal: 0.03, teto: 0 },
+      { subtotal: 0.05, teto: 0.01 },
+      { subtotal: 0.1, teto: 0.03 },
+    ];
+
+    casos.forEach(({ subtotal, teto }) => {
+      const pedido = novoPedido();
+      const fixo = cupom({ codigo: 'FIXO', tipo: 'fixo', valor: subtotal });
+      assert.equal(
+        pedido.adicionarItem({ ...caneca, preco: subtotal }, 1).ok,
+        true,
+      );
+      assert.equal(pedido.aplicarCupom(fixo).ok, true);
+
+      const resumo = pedido.resumo().dados;
+      assert.equal(resumo.subtotal, subtotal);
+      assert.equal(resumo.descontos, teto, `subtotal: ${subtotal}`);
+    });
+  });
+
+  test('limita o desconto combinado de cupons sobre um subtotal pequeno', () => {
+    const pedido = novoPedido();
+    const produto = { ...caneca, preco: 0.15 };
+    const percentual = cupom({
+      codigo: 'VINTE',
+      tipo: 'percentual',
+      valor: 20,
+    });
+    const fixo = cupom({ codigo: 'FIXO', tipo: 'fixo', valor: 0.03 });
+    assert.equal(pedido.adicionarItem(produto, 1).ok, true);
+    assert.equal(pedido.aplicarCupom(percentual).ok, true);
+    assert.equal(pedido.resumo().dados.descontos, 0.03);
+    assert.equal(pedido.aplicarCupom(fixo).ok, true);
+    assert.equal(pedido.resumo().dados.descontos, 0.04);
+  });
+
+  test('soma as comissões apuradas por vendedor e concilia os repasses', () => {
+    const pedido = novoPedido();
+    const produtos = [
+      { ...caneca, preco: 0.02 },
+      { ...caneca, id: 5, preco: 0.03 },
+      { ...caneca, id: 6, preco: 0.05, vendedor: livrariaSol },
+    ];
+    produtos.forEach((produto) => {
+      assert.equal(pedido.adicionarItem(produto, 1).ok, true);
+    });
+    assert.equal(pedido.confirmar(criarEstoque(...produtos)).ok, true);
+
+    const { comissao, repasses } = pedido.resumo().dados;
+    assert.deepEqual(repasses, [
+      { vendedor: 'TechBahia', bruto: 0.05, comissao: 0.01, repasse: 0.04 },
+      { vendedor: 'Livraria Sol', bruto: 0.05, comissao: 0.01, repasse: 0.04 },
+    ]);
+    repasses.forEach(({ bruto, comissao, repasse }) => {
+      assert.equal(
+        Math.round(bruto * 100),
+        Math.round(comissao * 100) + Math.round(repasse * 100),
+      );
+    });
+    assert.equal(
+      Math.round(comissao * 100),
+      repasses.reduce(
+        (soma, vendedor) => soma + Math.round(vendedor.comissao * 100),
+        0,
+      ),
+    );
+  });
+
+  test('arredonda R$ 4,015 de comissão para R$ 4,02', () => {
+    const pedido = novoPedido();
+    const produto = { ...caneca, preco: 40.15 };
+    assert.equal(pedido.adicionarItem(produto, 1).ok, true);
+    assert.equal(pedido.confirmar(criarEstoque(produto)).ok, true);
+
+    const { comissao, repasses } = pedido.resumo().dados;
+    assert.equal(comissao, 4.02);
+    assert.deepEqual(repasses, [
+      { vendedor: 'TechBahia', bruto: 40.15, comissao: 4.02, repasse: 36.13 },
+    ]);
+  });
+
+  test('desconta a comissão arredondada do bruto de R$ 0,05 no repasse', () => {
+    const pedido = novoPedido();
+    const produto = { ...caneca, preco: 0.05 };
+    assert.equal(pedido.adicionarItem(produto, 1).ok, true);
+    assert.equal(pedido.confirmar(criarEstoque(produto)).ok, true);
+
+    assert.deepEqual(pedido.resumo().dados.repasses, [
+      { vendedor: 'TechBahia', bruto: 0.05, comissao: 0.01, repasse: 0.04 },
+    ]);
   });
 
   test('frete é grátis a partir de R$ 300,00 já com descontos', () => {
